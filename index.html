@@ -80,7 +80,7 @@ h2{font-size:17px;margin:24px 0 6px}
 <div class="row"><button class="s" id="ghref">Làm mới</button><button class="s" id="ghall">Sao chép tất cả</button></div>
 <div id="ghmsg" style="color:var(--mut);font-size:14px"></div>
 <div id="ghlist"></div>
-<div style="text-align:center;color:var(--mut);font-size:12px;margin-top:28px">Phiên bản 22</div>
+<div style="text-align:center;color:var(--mut);font-size:12px;margin-top:28px">Phiên bản 23</div>
 </main>
 <div id="camov" class="hide"><div id="camflash"></div><video id="camv" autoplay playsinline muted></video><div id="camtip">Chụp lần lượt từ trang đầu đến trang cuối. Chụp xong bấm “Xong”.</div><div id="cambar"><button id="camx">Đóng</button><button id="camshot" aria-label="Chụp"></button><button id="camdone">Xong (0)</button></div></div>
 <script src="ocr.js"></script>
@@ -230,7 +230,7 @@ async function getOcr(){
   ocr=await OCR.create(new URL('.',location.href).href);
   return ocr;
 }
-var AIP='Các ảnh là bảng kê có các cột STT, Ngày, Số chứng từ, Nơi đi, Nơi đến. Chỉ đọc cột "Số chứng từ".\nQuy tắc:\n- Mỗi ô của cột (mỗi STT) = đúng MỘT dòng kết quả. Nối tất cả số trong ô, theo thứ tự đọc từ trên xuống dưới, bằng dấu gạch ngang (-), kể cả khi ô xuống dòng nhiều lần.\n- Mỗi số có 4 chữ số, giữ nguyên số 0 ở đầu (ví dụ 0098). Không tự sửa, không thêm, không bỏ số nào, kể cả khi số nhảy cóc (ví dụ 7973-7975).\n- Không ghi STT, ngày, nơi đi, nơi đến, và không ghi nội dung của trang giấy khác lọt vào ảnh.\n- Nhiều ảnh: đọc lần lượt; nếu một ô bị cắt ở cuối ảnh trước và lặp lại ở đầu ảnh sau thì chỉ ghi một lần.\n- Chỉ trả về các dòng kết quả, mỗi dòng một ô, không giải thích, không đánh số, không dùng markdown.';
+var AIP='Các ảnh là bảng kê có các cột STT, Ngày, Số chứng từ, Nơi đi, Nơi đến. Chỉ đọc cột \"Ngày\" và cột \"Số chứng từ\".\nQuy tắc:\n- Mỗi dòng kết quả ứng với MỘT NGÀY. Lấy số ngày trong tháng từ cột Ngày (ví dụ 05/08/2026 thì ngày là 5). Một ngày có thể có nhiều STT hoặc nhiều dòng/ô: gộp TẤT CẢ số chứng từ của ngày đó vào cùng một dòng kết quả, theo thứ tự đọc từ trên xuống dưới, nối bằng dấu gạch ngang (-).\n- Định dạng mỗi dòng: ngày|số-số-số (ví dụ 5|1014-1015-1016-1017).\n- Mỗi số có 4 chữ số, giữ nguyên số 0 ở đầu (ví dụ 0098). Không tự sửa, không thêm, không bỏ số nào, kể cả khi số nhảy cóc (ví dụ 7973-7975).\n- Không ghi STT, nơi đi, nơi đến, và không ghi nội dung của trang giấy khác lọt vào ảnh.\n- Nhiều ảnh: đọc lần lượt; nếu một ô bị cắt ở cuối ảnh trước và lặp lại ở đầu ảnh sau thì chỉ ghi một lần.\n- Đọc hết mọi ngày trong tất cả các ảnh, không được dừng giữa chừng.\n- Chỉ trả về các dòng kết quả, không giải thích, không đánh số, không dùng markdown.';
 function aiCfg(){try{return JSON.parse(localStorage.getItem('sct-ai')||'{}')}catch(e){return{}}}
 function b64(b){return new Promise(function(res,rej){var r=new FileReader();r.onload=function(){res(String(r.result).split(',')[1])};r.onerror=function(){rej(new Error('Không đọc được ảnh'))};r.readAsDataURL(b)})}
 function prepJpg(f){return new Promise(function(res,rej){
@@ -293,12 +293,21 @@ async function claudeRead(c){
   return (j.content||[]).map(function(x){return x.text||''}).join('\n');
 }
 function parseAi(t){
-  var out=[];
+  var out=[],days=[],map={},dayMode=false;
   t.split(/\r?\n/).forEach(function(s){
     s=s.replace(/[–—−]/g,'-').replace(/[`*\s]/g,'');
-    if(/^\d+(-\d+)*$/.test(s)&&out.indexOf(s)<0)out.push(s);
+    var m=s.match(/^(\d{1,2})[|:](\d+(?:-\d+)*)$/);
+    if(m){
+      dayMode=true;var d=+m[1],v=m[2];
+      if(map[d]===undefined){map[d]=out.length;out.push(v);days.push(d)}
+      else{
+        var cur=out[map[d]],lt=cur.split('-'),nt=v.split('-');
+        if(lt[lt.length-1]===nt[0])nt.shift();
+        out[map[d]]=cur+(nt.length?'-'+nt.join('-'):'');
+      }
+    }else if(/^\d+(-\d+)*$/.test(s)&&out.indexOf(s)<0&&!dayMode){out.push(s)}
   });
-  return out;
+  return {rows:out,dayMode:dayMode,days:days};
 }
 $('go').onclick=async function(){
   busy=true;$('go').disabled=true;var all=[],rawAll='',used='',aiNote='';aiWarn='';
@@ -308,7 +317,13 @@ $('go').onclick=async function(){
       try{
         st('Đang đọc bằng AI…');
         var txt=await aiRead(ac);
-        all=chainRows(parseAi(txt).map(function(s,i){return{s:s,y:i,brk:false}}));rawAll='AI:\n'+txt;
+        var pr=parseAi(txt);
+        all=pr.dayMode?pr.rows:chainRows(pr.rows.map(function(s,i){return{s:s,y:i,brk:false}}));rawAll='AI:\n'+txt;
+        if(pr.dayMode&&pr.days.length){
+          var mx=Math.max.apply(null,pr.days),ms=[];
+          for(var d=1;d<=mx;d++)if(pr.days.indexOf(d)<0)ms.push(d);
+          if(ms.length)aiWarn=(aiWarn?aiWarn+' ':'')+'Không thấy ngày: '+ms.join(', ')+' (xe không chạy hoặc AI bỏ sót, hãy kiểm tra).';
+        }
         if(!all.length)throw new Error('AI không trả về số chứng từ');
         used='ai';
       }catch(e){
@@ -329,7 +344,7 @@ $('go').onclick=async function(){
         assemble(r.texts||[]).forEach(function(l){if(all.indexOf(l)<0)all.push(l)});
       }
     }
-    eng=used==='ai'?'đọc bằng AI':'OCR trên máy';$('raw').value='v22\n'+rawAll;$('ta').value=all.join('\n');$('res').classList.remove('hide');upd();
+    eng=used==='ai'?'đọc bằng AI':'OCR trên máy';$('raw').value='v23\n'+rawAll;$('ta').value=all.join('\n');$('res').classList.remove('hide');upd();
     var saved=all.length&&cfg().auto!==false&&ok();
     if(saved)await save(true);
     if(!saved)st(all.length?'Xong ('+(used==='ai'?'đọc bằng AI':'OCR trên máy')+').'+(aiNote?' '+aiNote:''):'Không tìm thấy số chứng từ. Hãy chụp gần hơn, thẳng và đủ sáng.',!all.length);
